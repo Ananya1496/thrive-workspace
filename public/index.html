@@ -96,22 +96,27 @@ input[type="checkbox"]{width:18px;height:18px;accent-color:var(--green);cursor:p
       <button type="button" id="tabRegister" class="tab">Create Account</button>
     </div>
 
-    <form id="loginform">
-      <div class="field"><label>KIIT EMAIL ID</label><input id="loginEmail" type="email" placeholder="yourname@kiit.ac.in" required></div>
-      <div class="field"><label>PASSWORD</label><input id="loginPassword" type="password" placeholder="Enter your password" required></div>
+    <form id="loginform" autocomplete="off">
+      <div class="field"><label>KIIT EMAIL ID</label><input id="loginEmail" name="kiit_email" type="email" placeholder="yourname@kiit.ac.in" autocomplete="off" required></div>
+      <div class="field"><label>PASSWORD</label><input id="loginPassword" name="kiit_password" type="password" placeholder="Enter your password" autocomplete="new-password" required></div>
       <div id="loginError" class="err"></div>
       <button class="btn green" style="width:100%">Sign in</button>
     </form>
 
-    <form id="registerform" class="hide">
-      <div class="field"><label>FULL NAME</label><input id="regName" placeholder="Enter your full name" required></div>
-      <div class="field"><label>KIIT EMAIL ID</label><input id="regEmail" type="email" placeholder="yourname@kiit.ac.in" required></div>
+    <form id="registerform" class="hide" autocomplete="off">
+      <div class="field"><label>FULL NAME</label><input id="regName" name="full_name" placeholder="Enter your full name" autocomplete="off" required></div>
+      <div class="field"><label>KIIT EMAIL ID</label><input id="regEmail" name="reg_kiit_email" type="email" placeholder="yourname@kiit.ac.in" autocomplete="off" required></div>
       <div class="field">
         <label>ADD MEMBER TAG</label>
-        <input id="regTag" placeholder="e.g. Head, Frontend, Backend, Product Development" required>
-        <span class="note">If your tag is <b>Head</b> (e.g. Head, Backend Head, Frontend Head), you get full access to assign &amp; delete tasks.</span>
+        <select id="regTag" name="member_tag" required>
+          <option value="" disabled selected>Select member tag</option>
+          <option value="Frontend">Frontend</option>
+          <option value="Backend">Backend</option>
+          <option value="Head" id="regHeadOption">Head</option>
+        </select>
+        <span class="note">Only one <b>Head</b> is allowed for the entire team and gets full access to assign &amp; delete tasks.</span>
       </div>
-      <div class="field"><label>GIVE THE PASSWORD OF KIIT EMAIL ID</label><input id="regPassword" type="password" placeholder="Enter your KIIT email ID password" minlength="6" required></div>
+      <div class="field"><label>GIVE THE PASSWORD OF KIIT EMAIL ID</label><input id="regPassword" name="reg_kiit_password" type="password" placeholder="Enter your KIIT email ID password" minlength="6" autocomplete="new-password" required></div>
       <div id="regError" class="err"></div>
       <button class="btn green" style="width:100%">Create Account &amp; Sign in</button>
     </form>
@@ -194,7 +199,38 @@ tabRegister.onclick = () => {
   tabRegister.classList.add('active'); tabLogin.classList.remove('active');
   registerform.classList.remove('hide'); loginform.classList.add('hide');
   loginError.textContent = ''; regError.textContent = '';
+  refreshAuthMeta();
 };
+
+async function refreshAuthMeta() {
+  try {
+    const meta = await api('/api/auth/meta');
+    const opt = document.getElementById('regHeadOption');
+    if (opt) {
+      if (meta.hasHead) {
+        opt.disabled = true;
+        opt.textContent = 'Head (Already assigned)';
+        if (regTag.value === 'Head') regTag.value = '';
+      } else {
+        opt.disabled = false;
+        opt.textContent = 'Head';
+      }
+    }
+  } catch {}
+}
+
+function clearAuthForms() {
+  loginform.reset();
+  registerform.reset();
+  loginEmail.value = '';
+  loginPassword.value = '';
+  regName.value = '';
+  regEmail.value = '';
+  regTag.value = '';
+  regPassword.value = '';
+  loginError.textContent = '';
+  regError.textContent = '';
+}
 
 loginform.onsubmit = async e => {
   e.preventDefault();
@@ -242,13 +278,29 @@ registerform.onsubmit = async e => {
   }
 };
 
-logout.onclick = async () => {
-  try { await api('/api/auth/logout', {method: 'POST'}); } catch {}
+async function performLogout(skipApi = false) {
+  if (!skipApi) {
+    try { await api('/api/auth/logout', {method: 'POST'}); } catch {}
+  }
   stopPolling();
+  closeModal();
   token = ''; currentUser = null; lastVersion = 0;
   localStorage.removeItem('thrive_ws_token');
-  app.classList.add('hide'); login.classList.remove('hide');
-  loginPassword.value = '';
+  app.classList.add('hide');
+  login.classList.remove('hide');
+  clearAuthForms();
+  tabLogin.click();
+  refreshAuthMeta();
+}
+
+logout.onclick = () => {
+  modal('Log out?', `
+    <p class="muted" style="margin-top:0">Are you sure you want to log out of Thrive Workspace?</p>
+    <div class="actions">
+      <button type="button" class="btn light" onclick="closeModal()">Cancel</button>
+      <button type="button" class="btn danger" id="confirmLogoutBtn">Yes, Log out</button>
+    </div>`);
+  document.getElementById('confirmLogoutBtn').onclick = () => performLogout(false);
 };
 
 editMyTagBtn.onclick = openMyTagModal;
@@ -267,9 +319,15 @@ async function go(p) {
 
 function syncHeaderUser() {
   currentUserName.textContent = currentUser.name;
-  currentUserTag.textContent = currentUser.department;
-  currentUserBadge.textContent = isAdmin() ? 'HEAD / ADMIN' : currentUser.title;
-  currentUserBadge.className = 'rolebadge ' + currentUser.role;
+  if (isAdmin()) {
+    currentUserTag.classList.add('hide');
+    currentUserBadge.textContent = 'HEAD';
+    currentUserBadge.className = 'rolebadge ADMIN';
+  } else {
+    currentUserTag.classList.add('hide');
+    currentUserBadge.textContent = currentUser.department || currentUser.title;
+    currentUserBadge.className = 'rolebadge MEMBER';
+  }
 }
 
 async function enterApp() {
@@ -323,7 +381,7 @@ async function refreshAll(silent = false) {
     render();
   } catch (err) {
     if (!silent && String(err.message).toLowerCase().includes('sign in')) {
-      logout.onclick();
+      performLogout(true);
     } else if (!silent) {
       content.innerHTML = `<div class="card err">${esc(err.message)}</div>`;
     }
@@ -408,13 +466,14 @@ function render() {
   const editSprintBtn = isAdmin() ? '<button class="btn light" onclick="openSprint()">Edit sprint</button>' : '';
 
   if (page === 'Dashboard') {
-    const headsText = heads.map(h => `${esc(h.name)} (${esc(h.title)})`).join(' · ');
+    const headUser = heads[0] || null;
+    const headsText = headUser ? `${esc(headUser.name)} (Head)` : '';
     const adminBanner = `
       <div class="adminbanner">
         <div>
-          <span class="rolebadge ADMIN">HEADS / ADMINS</span>
+          <span class="rolebadge ADMIN">TEAM HEAD</span>
           <div style="font-size:15px;font-weight:800;margin-top:5px">${headsText || 'No head assigned yet'}</div>
-          <small>Domain heads can assign, edit, and delete tasks. Every change updates automatically for all members.</small>
+          <small>The team Head can assign, edit, and delete tasks. Every change updates automatically for all members.</small>
         </div>
         <div>${isAdmin() ? assignBtn : `<button class="btn light" onclick="go('My Tasks')">View my ${st.myPending} pending task(s)</button>`}</div>
       </div>`;
@@ -462,7 +521,7 @@ function render() {
           <td><code>${esc(m.kiitEmail)}</code></td>
           <td><span class="tagchip">${esc(m.department)}</span></td>
           <td>${esc(m.title)}</td>
-          <td><span class="rolebadge ${m.role}">${m.role === 'ADMIN' ? 'HEAD / ADMIN' : 'MEMBER'}</span></td>
+          <td><span class="rolebadge ${m.role}">${m.role === 'ADMIN' ? 'HEAD' : 'MEMBER'}</span></td>
         </tr>`).join('')}</tbody></table></div></div>
       <h3>All Assigned Work</h3>${tasksTable(tasks)}`;
   } else if (page === 'Daily Work Log') {
@@ -501,12 +560,18 @@ function modal(title, body) {
 function closeModal() { modalroot.innerHTML = ''; }
 
 function openMyTagModal() {
+  const otherHeadExists = heads.some(h => h.id !== currentUser.id);
+  const currentTag = ['Frontend', 'Backend', 'Head'].includes(currentUser.title) ? currentUser.title : 'Frontend';
   modal('Update My Member Tag', `
     <form id="f">
       <div class="field">
-        <label>ADD MEMBER TAG</label>
-        <input name="memberTag" value="${esc(currentUser.title)}" placeholder="e.g. Head, Frontend, Backend, Product Development" required>
-        <span class="note">If your tag includes <b>"Head"</b>, <b>"Admin"</b>, or <b>"Lead"</b>, you automatically get Head permissions to assign &amp; delete tasks.</span>
+        <label>MEMBER TAG</label>
+        <select name="memberTag" required>
+          <option value="Frontend" ${currentTag === 'Frontend' ? 'selected' : ''}>Frontend</option>
+          <option value="Backend" ${currentTag === 'Backend' ? 'selected' : ''}>Backend</option>
+          <option value="Head" ${currentTag === 'Head' ? 'selected' : ''} ${otherHeadExists ? 'disabled' : ''}>Head${otherHeadExists ? ' (Already assigned)' : ''}</option>
+        </select>
+        <span class="note">Only one <b>Head</b> is allowed for the entire team and gets full access to assign &amp; delete tasks.</span>
       </div>
       <div class="err" id="mErr"></div>
       <div class="actions"><button type="button" class="btn light" onclick="closeModal()">Cancel</button><button class="btn green">Save Tag</button></div>
@@ -514,9 +579,9 @@ function openMyTagModal() {
   f.onsubmit = async e => {
     e.preventDefault();
     const tag = f.memberTag.value.trim();
-    if (!tag) { mErr.textContent = 'Please enter a member tag.'; return; }
+    if (!tag) { mErr.textContent = 'Please select a member tag.'; return; }
     try {
-      currentUser = await api('/api/profile/tag', {method: 'POST', body: JSON.stringify({department: tag, title: tag})});
+      currentUser = await api('/api/profile/tag', {method: 'POST', body: JSON.stringify({memberTag: tag, department: tag, title: tag})});
       syncHeaderUser();
       closeModal();
       showToast('Member tag updated!');
@@ -603,20 +668,30 @@ function openLog() {
 }
 
 function openMember() {
+  const hasHead = heads.length > 0;
   modal('Add team member (Head)', `
-    <form id="f">
+    <form id="f" autocomplete="off">
       <div class="field"><label>FULL NAME</label><input name="name" required></div>
       <div class="field"><label>KIIT EMAIL ID</label><input name="kiitEmail" type="email" placeholder="member@kiit.ac.in" required></div>
-      <div class="field"><label>TEMPORARY PASSWORD</label><input name="password" type="password" minlength="6" value="thrive123" required></div>
-      <div class="field"><label>DOMAIN TAG</label><select name="department">${domains.map(x=>`<option>${esc(x)}</option>`).join('')}</select></div>
-      <div class="field"><label>TITLE / ROLE (Include "Head" for Admin)</label><input name="title" placeholder="e.g. Frontend Head, Backend Developer" required></div>
+      <div class="field"><label>TEMPORARY PASSWORD</label><input name="password" type="password" minlength="6" placeholder="Minimum 6 characters" autocomplete="new-password" required></div>
+      <div class="field">
+        <label>MEMBER TAG</label>
+        <select name="memberTag" required>
+          <option value="Frontend">Frontend</option>
+          <option value="Backend">Backend</option>
+          <option value="Head" ${hasHead ? 'disabled' : ''}>Head${hasHead ? ' (Already assigned)' : ''}</option>
+        </select>
+      </div>
       <div class="err" id="mErr"></div>
       <div class="actions"><button type="button" class="btn light" onclick="closeModal()">Cancel</button><button class="btn green">Add member</button></div>
     </form>`);
   f.onsubmit = async e => {
     e.preventDefault();
+    const o = Object.fromEntries(new FormData(f));
+    o.department = o.memberTag;
+    o.title = o.memberTag;
     try {
-      await api('/api/members', {method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(f)))});
+      await api('/api/members', {method: 'POST', body: JSON.stringify(o)});
       closeModal();
       showToast('Member added live!');
       await refreshAll();
@@ -668,7 +743,8 @@ function openSprint() {
   };
 }
 
-if (token) { enterApp().catch(() => { token=''; localStorage.removeItem('thrive_ws_token'); }); }
+refreshAuthMeta();
+if (token) { enterApp().catch(() => { performLogout(true); }); }
 </script>
 </body>
 </html>

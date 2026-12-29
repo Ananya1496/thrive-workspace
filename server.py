@@ -40,6 +40,11 @@ LOCK_MINUTES = 15
 SESSION_DAYS = 7
 
 VALID_STATUSES = {"Not Started", "In Progress", "Under Review", "Completed", "Blocked"}
+MEMBER_TAG_MAP = {
+    "frontend": "Frontend",
+    "backend": "Backend",
+    "head": "Head",
+}
 DEFAULT_DOMAINS = [
     "Frontend",
     "Backend",
@@ -88,14 +93,30 @@ def current_week_bounds() -> tuple[str, str]:
     return monday.isoformat(), sunday.isoformat()
 
 
+def canonical_member_tag(raw: str) -> str | None:
+    """Returns canonical member tag ('Frontend', 'Backend', or 'Head') or None if invalid."""
+    return MEMBER_TAG_MAP.get((raw or "").strip().lower())
+
+
 def infer_role_from_title(title: str, explicit_role: str | None = None) -> str:
-    """Grants ADMIN (Head) role if the user's title includes 'head' or 'admin'."""
+    """Only the single team 'Head' gets the ADMIN role."""
     if explicit_role == "ADMIN":
         return "ADMIN"
     low = (title or "").strip().lower()
-    if re.search(r"\b(head|admin|founder|lead)\b", low):
+    if low == "head":
         return "ADMIN"
     return "MEMBER"
+
+
+def head_exists(conn: sqlite3.Connection, exclude_user_id: int | None = None) -> bool:
+    if exclude_user_id is None:
+        row = conn.execute("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").fetchone()
+    else:
+        row = conn.execute(
+            "SELECT id FROM users WHERE role = 'ADMIN' AND id != ? LIMIT 1",
+            (exclude_user_id,),
+        ).fetchone()
+    return row is not None
 
 
 def normalize_domain(raw: str) -> str:
@@ -414,6 +435,14 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"version": get_version()})
             return
 
+        if path == "/api/auth/meta":
+            with get_conn() as conn:
+                self.send_json(200, {
+                    "hasHead": head_exists(conn),
+                    "memberTags": ["Frontend", "Backend", "Head"],
+                })
+            return
+
         with get_conn() as conn:
             user, _ = self.get_auth_user(conn)
             if not user:
@@ -537,13 +566,14 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 name = str(data.get("name", "")).strip()
                 email = str(data.get("kiitEmail", "")).strip().lower()
                 password = str(data.get("password", ""))
-                member_tag = str(data.get("memberTag", data.get("title", data.get("department", "")))).strip()
+                raw_tag = str(data.get("memberTag", data.get("title", data.get("department", "")))).strip()
+                member_tag = canonical_member_tag(raw_tag)
                 if not member_tag:
-                    self.send_json(400, {"error": "Please enter your member tag (e.g. Head, Frontend, Backend, or custom)."})
+                    self.send_json(400, {"error": "Please select a valid member tag: Frontend, Backend, or Head."})
                     return
-                department = normalize_domain(str(data.get("department", member_tag)).strip() or member_tag)
+                department = member_tag
                 title = member_tag
-                role = infer_role_from_title(member_tag, data.get("role"))
+                role = infer_role_from_title(member_tag)
 
                 if len(name) < 2:
                     self.send_json(400, {"error": "Please enter your full name."})
@@ -558,6 +588,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 existing = conn.execute("SELECT id FROM users WHERE kiit_email = ?", (email,)).fetchone()
                 if existing:
                     self.send_json(409, {"error": "An account with this KIIT email already exists. Please sign in."})
+                    return
+
+                if role == "ADMIN" and head_exists(conn):
+                    self.send_json(409, {"error": "A Head is already assigned for this team. Only one Head is allowed."})
                     return
 
                 pw_hash, pw_salt = hash_password(password)
@@ -649,13 +683,19 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/profile/tag":
-                # Allows any logged-in member to update their own title / domain tag
-                title = str(data.get("title", user["title"])).strip() or user["title"]
-                department = normalize_domain(str(data.get("department", user["department"])))
-                role = infer_role_from_title(title, user["role"] if user["role"] == "ADMIN" else None)
+                # Allows any logged-in member to update their own member tag (single Head enforced)
+                raw_tag = str(data.get("memberTag", data.get("title", data.get("department", "")))).strip()
+                member_tag = canonical_member_tag(raw_tag)
+                if not member_tag:
+                    self.send_json(400, {"error": "Please select a valid member tag: Frontend, Backend, or Head."})
+                    return
+                role = infer_role_from_title(member_tag)
+                if role == "ADMIN" and head_exists(conn, exclude_user_id=user["id"]):
+                    self.send_json(409, {"error": "A Head is already assigned for this team. Only one Head is allowed."})
+                    return
                 conn.execute(
                     "UPDATE users SET title = ?, department = ?, role = ? WHERE id = ?",
-                    (title, department, role, user["id"]),
+                    (member_tag, member_tag, role, user["id"]),
                 )
                 conn.commit()
                 bump_version()
@@ -665,17 +705,23 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
 
             if path == "/api/members":
                 if user["role"] != "ADMIN":
-                    self.send_json(403, {"error": "Only a Head / Admin can add team members."})
+                    self.send_json(403, {"error": "Only the Head can add team members."})
                     return
                 name = str(data.get("name", "")).strip()
                 email = str(data.get("kiitEmail", "")).strip().lower()
-                title = str(data.get("title", "Team Member")).strip() or "Team Member"
-                department = normalize_domain(str(data.get("department", "Product Development")))
+                raw_tag = str(data.get("memberTag", data.get("title", data.get("department", "")))).strip()
+                member_tag = canonical_member_tag(raw_tag)
                 password = str(data.get("password", "thrive123"))
-                role = infer_role_from_title(title)
 
                 if not name or not EMAIL_RE.match(email):
                     self.send_json(400, {"error": f"Valid name and {ALLOWED_DOMAIN} email ID are required."})
+                    return
+                if not member_tag:
+                    self.send_json(400, {"error": "Please select a valid member tag: Frontend, Backend, or Head."})
+                    return
+                role = infer_role_from_title(member_tag)
+                if role == "ADMIN" and head_exists(conn):
+                    self.send_json(409, {"error": "A Head is already assigned for this team. Only one Head is allowed."})
                     return
                 if len(password) < 6:
                     self.send_json(400, {"error": "Temporary password must be at least 6 characters."})
@@ -690,7 +736,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                     INSERT INTO users (name, kiit_email, password_hash, password_salt, role, title, department, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, email, pw_hash, pw_salt, role, title, department, utc_now().isoformat()),
+                    (name, email, pw_hash, pw_salt, role, member_tag, member_tag, utc_now().isoformat()),
                 )
                 conn.commit()
                 bump_version()
