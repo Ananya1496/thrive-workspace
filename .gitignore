@@ -1,3 +1,4 @@
 workspace.db
+uploads/
 __pycache__/
 *.pyc

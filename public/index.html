@@ -426,6 +426,12 @@ async function toggleTaskDone(id, checked) {
   }
 }
 
+function pdfLink(t) {
+  if (!t.attachmentUrl) return '';
+  const url = `${t.attachmentUrl}?token=${encodeURIComponent(token)}`;
+  return `<a href="${esc(url)}" target="_blank" rel="noopener" class="pill" style="background:#fff1f2;color:#be123c;text-decoration:none" title="${esc(t.attachmentName || 'View PDF')}">PDF</a>`;
+}
+
 function tasklist(a) {
   return a.length ? a.map(t => {
     const allowed = canEditTask(t);
@@ -439,7 +445,8 @@ function tasklist(a) {
           <small><span class="tagchip">${esc(t.area)}</span> · ${esc(t.owner)} · Due ${esc(t.due || '—')}</small>
         </div>
       </div>
-      <div style="display:flex;gap:6px;align-items:center">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+        ${pdfLink(t)}
         ${badge(t.status)}
         ${allowed ? `<button class="btn light" onclick="openTask(${t.id})">${isAdmin() ? 'Edit' : 'Update'}</button>` : ''}
       </div>
@@ -449,7 +456,7 @@ function tasklist(a) {
 
 function tasksTable(a) {
   return `<div class="card tablewrap"><table class="table">
-    <thead><tr><th style="width:36px">✓</th><th>Task</th><th>Domain Tag</th><th>Assigned To</th><th>Assigned By</th><th>Deadline</th><th>Status</th><th>Remarks</th><th></th></tr></thead>
+    <thead><tr><th style="width:36px">✓</th><th>Task</th><th>Domain Tag</th><th>Assigned To</th><th>Assigned By</th><th>Deadline</th><th>Status</th><th>PDF</th><th>Remarks</th><th></th></tr></thead>
     <tbody>${a.map(t => {
       const allowed = canEditTask(t);
       const checked = t.status === 'Completed';
@@ -461,10 +468,11 @@ function tasksTable(a) {
         <td>${esc(t.assignedBy)}</td>
         <td>${esc(t.due || '—')}</td>
         <td>${badge(t.status)}</td>
+        <td>${pdfLink(t) || '<span class="muted">—</span>'}</td>
         <td>${esc(t.remarks)}</td>
         <td>${allowed ? `<button class="btn light" onclick="openTask(${t.id})">${isAdmin() ? 'Edit' : 'Update'}</button>` : ''}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="9" class="empty">No tasks.</td></tr>'}</tbody></table></div>`;
+    }).join('') || '<tr><td colspan="10" class="empty">No tasks.</td></tr>'}</tbody></table></div>`;
 }
 
 function recordlist(k) {
@@ -615,13 +623,33 @@ function openMyTagModal() {
   };
 }
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected PDF file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 function openTask(id = null) {
   const t = tasks.find(x => x.id === id);
   const adminMode = isAdmin();
   const domainOpts = [...new Set([...domains, ...(t ? [t.area] : [])])];
+  const existingPdfHtml = t && t.attachmentUrl
+    ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px">
+        ${pdfLink(t)}
+        <span class="note">${esc(t.attachmentName)}</span>
+        ${adminMode ? `<label style="display:inline-flex;align-items:center;gap:5px;font-weight:600;color:#a84949;cursor:pointer"><input type="checkbox" id="tkRemovePdf" style="width:14px;height:14px"> Remove PDF</label>` : ''}
+      </div>`
+    : (!adminMode ? '<span class="note">No PDF attached to this task.</span>' : '');
   modal(t ? (adminMode ? 'Edit assigned task' : 'Update my task') : 'Assign new task (Head)', `
     <form id="f"><div class="formgrid">
-      <div class="field wide"><label>TASK</label><input name="title" ${adminMode?'required':'disabled'} value="${esc(t?.title||'')}"></div>
+      <div class="field wide"><label>TASK TITLE ${adminMode ? '(OPTIONAL IF PDF UPLOADED)' : ''}</label><input name="title" ${adminMode?'':'disabled'} value="${esc(t?.title||'')}" placeholder="${adminMode ? 'Type a task title or just upload a PDF below' : ''}"></div>
+      <div class="field wide"><label>TASK PDF (MAX 5 MB)</label>
+        ${adminMode ? '<input type="file" id="tkPdfFile" accept="application/pdf,.pdf">' : ''}
+        ${existingPdfHtml}
+      </div>
       <div class="field"><label>DOMAIN TAG (AUTO-ROUTED)</label>
         <select name="area" id="tkArea" ${adminMode?'':'disabled'}>${domainOpts.map(x=>`<option value="${esc(x)}" ${x===(t?.area||'Backend')?'selected':''}>${esc(x)}</option>`).join('')}${adminMode?'<option value="__CUSTOM__">Custom domain...</option>':''}</select>
       </div>
@@ -640,25 +668,57 @@ function openTask(id = null) {
     <div class="actions">
       ${t && adminMode ? `<button type="button" class="btn danger" onclick="deleteTask(${t.id})">Delete</button>` : ''}
       <button type="button" class="btn light" onclick="closeModal()">Cancel</button>
-      <button class="btn green">Save</button>
+      <button class="btn green" id="tkSaveBtn">Save</button>
     </div></form>`);
   if (adminMode) {
     tkArea.onchange = () => tkCustomWrap.classList.toggle('hide', tkArea.value !== '__CUSTOM__');
   }
   f.onsubmit = async e => {
     e.preventDefault();
+    mErr.textContent = '';
     const o = Object.fromEntries(new FormData(f));
     if (adminMode && o.area === '__CUSTOM__') {
       o.area = tkCustom.value.trim();
       if (!o.area) { mErr.textContent = 'Enter a custom domain name.'; return; }
     }
+    if (adminMode) {
+      const pdfInput = document.getElementById('tkPdfFile');
+      const file = pdfInput && pdfInput.files ? pdfInput.files[0] : null;
+      const removeBox = document.getElementById('tkRemovePdf');
+      if (removeBox && removeBox.checked) o.removeAttachment = true;
+      if (file) {
+        if (!file.name.toLowerCase().endsWith('.pdf')) {
+          mErr.textContent = 'Please select a valid PDF (.pdf) file.';
+          return;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          mErr.textContent = 'PDF file must be 5 MB or smaller.';
+          return;
+        }
+        try {
+          o.attachmentName = file.name;
+          o.attachmentData = await readFileAsDataUrl(file);
+        } catch (err) {
+          mErr.textContent = err.message;
+          return;
+        }
+      }
+      if (!t && !String(o.title || '').trim() && !file) {
+        mErr.textContent = 'Please enter a task title or upload a PDF file.';
+        return;
+      }
+    }
     try {
+      tkSaveBtn.disabled = true;
       if (t) await api('/api/tasks/' + t.id, {method: 'PATCH', body: JSON.stringify(o)});
       else await api('/api/tasks', {method: 'POST', body: JSON.stringify(o)});
       closeModal();
       showToast(t ? 'Task updated live!' : 'Task assigned live!');
       await refreshAll();
-    } catch (err) { mErr.textContent = err.message; }
+    } catch (err) {
+      tkSaveBtn.disabled = false;
+      mErr.textContent = err.message;
+    }
   };
 }
 

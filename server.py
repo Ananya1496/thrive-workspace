@@ -15,6 +15,7 @@ Open: http://localhost:3000
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -32,6 +33,8 @@ from urllib.parse import parse_qs, urlparse
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
 DB_PATH = BASE_DIR / "workspace.db"
+UPLOADS_DIR = BASE_DIR / "uploads"
+MAX_PDF_BYTES = 5 * 1024 * 1024  # 5 MB limit for task PDF attachments
 
 ALLOWED_DOMAIN = "@kiit.ac.in"
 PORT = int(os.environ.get("PORT", "3000"))
@@ -190,6 +193,8 @@ def init_db() -> None:
                 due_date TEXT,
                 status TEXT NOT NULL DEFAULT 'Not Started',
                 remarks TEXT NOT NULL DEFAULT '',
+                attachment_name TEXT,
+                attachment_path TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE SET NULL,
@@ -231,6 +236,15 @@ def init_db() -> None:
             """
         )
 
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        # Safe migration for existing databases created before PDF attachments
+        task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "attachment_name" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN attachment_name TEXT")
+        if "attachment_path" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN attachment_path TEXT")
+        conn.commit()
+
         # Ensure a default sprint exists without hardcoding any users or roles
         sp_count = conn.execute("SELECT COUNT(*) FROM sprint").fetchone()[0]
         if sp_count == 0:
@@ -265,9 +279,47 @@ def public_user(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def save_pdf_attachment(raw_name: str, raw_b64: str) -> tuple[str | None, str | None, str | None]:
+    """Validates and saves a base64-encoded PDF. Returns (display_name, stored_filename, error)."""
+    name = Path((raw_name or "").strip()).name
+    if not name or not name.lower().endswith(".pdf"):
+        return None, None, "Only PDF (.pdf) files are allowed."
+    safe_name = re.sub(r'[^\w.\- ()]', "_", name)[:120]
+    b64_part = (raw_b64 or "").strip()
+    if "," in b64_part and b64_part.lower().startswith("data:"):
+        b64_part = b64_part.split(",", 1)[1]
+    try:
+        pdf_bytes = base64.b64decode(b64_part, validate=True)
+    except Exception:
+        return None, None, "Invalid PDF file data."
+    if len(pdf_bytes) == 0:
+        return None, None, "The uploaded PDF file is empty."
+    if len(pdf_bytes) > MAX_PDF_BYTES:
+        return None, None, "PDF file must be 5 MB or smaller."
+    if not pdf_bytes.startswith(b"%PDF"):
+        return None, None, "Uploaded file is not a valid PDF document."
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    stored = f"{secrets.token_hex(12)}.pdf"
+    (UPLOADS_DIR / stored).write_bytes(pdf_bytes)
+    return safe_name, stored, None
+
+
+def remove_pdf_file(stored_filename: str | None) -> None:
+    if not stored_filename:
+        return
+    try:
+        p = (UPLOADS_DIR / Path(stored_filename).name).resolve()
+        if p.parent == UPLOADS_DIR.resolve() and p.is_file():
+            p.unlink()
+    except Exception:
+        pass
+
+
 def task_dict(row: sqlite3.Row) -> dict[str, Any]:
     assignee_name = row["assignee_name"]
     is_domain_wide = row["assignee_id"] is None
+    att_name = row["attachment_name"] if "attachment_name" in row.keys() else None
+    att_path = row["attachment_path"] if "attachment_path" in row.keys() else None
     return {
         "id": row["id"],
         "title": row["title"],
@@ -281,6 +333,8 @@ def task_dict(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "completed": row["status"] == "Completed",
         "remarks": row["remarks"] or "",
+        "attachmentName": att_name or "",
+        "attachmentUrl": f"/api/tasks/{row['id']}/attachment" if att_path else "",
         "updatedAt": row["updated_at"],
     }
 
@@ -403,11 +457,14 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
-    def get_auth_user(self, conn: sqlite3.Connection) -> tuple[sqlite3.Row | None, str | None]:
-        auth_header = self.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer "):
-            return None, None
-        token = auth_header[7:].strip()
+    def get_auth_user(self, conn: sqlite3.Connection, token_override: str | None = None) -> tuple[sqlite3.Row | None, str | None]:
+        if token_override:
+            token = token_override.strip()
+        else:
+            auth_header = self.headers.get("Authorization", "")
+            if not auth_header.startswith("Bearer "):
+                return None, None
+            token = auth_header[7:].strip()
         if not token:
             return None, None
         row = conn.execute(
@@ -456,9 +513,35 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return
 
         with get_conn() as conn:
-            user, _ = self.get_auth_user(conn)
+            token_qs = (qs.get("token", [""])[0] or "").strip() or None
+            user, _ = self.get_auth_user(conn, token_override=token_qs)
             if not user:
                 self.send_json(401, {"error": "Please sign in with your KIIT email ID."})
+                return
+
+            att_match = re.match(r"^/api/tasks/(\d+)/attachment$", path)
+            if att_match:
+                task_id = int(att_match.group(1))
+                row = conn.execute(
+                    "SELECT attachment_name, attachment_path FROM tasks WHERE id = ?",
+                    (task_id,),
+                ).fetchone()
+                if not row or not row["attachment_path"]:
+                    self.send_json(404, {"error": "No PDF attached to this task."})
+                    return
+                pdf_path = (UPLOADS_DIR / Path(row["attachment_path"]).name).resolve()
+                if pdf_path.parent != UPLOADS_DIR.resolve() or not pdf_path.is_file():
+                    self.send_json(404, {"error": "Attached PDF file not found on server."})
+                    return
+                body = pdf_path.read_bytes()
+                disp_name = (row["attachment_name"] or "task.pdf").replace('"', "_")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'inline; filename="{disp_name}"')
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
                 return
 
             if path == "/api/auth/me":
@@ -758,7 +841,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
 
             if path == "/api/tasks":
                 if user["role"] != "ADMIN":
-                    self.send_json(403, {"error": "Only a Head / Admin can assign new work."})
+                    self.send_json(403, {"error": "Only the Head can assign new work."})
                     return
                 title = str(data.get("title", "")).strip()
                 area = normalize_domain(str(data.get("area", "Product Development")))
@@ -767,8 +850,22 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 status = str(data.get("status", "Not Started")).strip()
                 remarks = str(data.get("remarks", "")).strip()
 
+                att_name = None
+                att_path = None
+                if data.get("attachmentData"):
+                    att_name, att_path, att_err = save_pdf_attachment(
+                        str(data.get("attachmentName", "task.pdf")),
+                        str(data.get("attachmentData", "")),
+                    )
+                    if att_err:
+                        self.send_json(400, {"error": att_err})
+                        return
+                    if not title and att_name:
+                        title = re.sub(r"\.pdf$", "", att_name, flags=re.I).strip() or "Task PDF"
+
                 if not title or status not in VALID_STATUSES:
-                    self.send_json(400, {"error": "Valid title and status are required."})
+                    remove_pdf_file(att_path)
+                    self.send_json(400, {"error": "Please enter a task title or upload a PDF file."})
                     return
 
                 # assigneeId = null or '' means AUTO-ASSIGN to ALL members in that domain!
@@ -776,6 +873,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 if assignee_raw not in (None, "", "auto", 0, "0"):
                     assignee = conn.execute("SELECT id FROM users WHERE id = ?", (int(assignee_raw),)).fetchone()
                     if not assignee:
+                        remove_pdf_file(att_path)
                         self.send_json(400, {"error": "Selected member does not exist."})
                         return
                     assignee_id = assignee["id"]
@@ -783,10 +881,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 now_iso = utc_now().isoformat()
                 cur = conn.execute(
                     """
-                    INSERT INTO tasks (title, area, assignee_id, assigned_by_id, due_date, status, remarks, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO tasks (title, area, assignee_id, assigned_by_id, due_date, status, remarks, attachment_name, attachment_path, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (title, area, assignee_id, user["id"], due or None, status, remarks, now_iso, now_iso),
+                    (title, area, assignee_id, user["id"], due or None, status, remarks, att_name, att_path, now_iso, now_iso),
                 )
                 conn.commit()
                 bump_version()
@@ -909,13 +1007,30 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 else:
                     new_assignee = row["assignee_id"]
                 new_due = str(data.get("due", row["due_date"] or "")).strip() or None
+                new_att_name = row["attachment_name"]
+                new_att_path = row["attachment_path"]
+                if data.get("removeAttachment"):
+                    remove_pdf_file(new_att_path)
+                    new_att_name = None
+                    new_att_path = None
+                if data.get("attachmentData"):
+                    saved_name, saved_path, att_err = save_pdf_attachment(
+                        str(data.get("attachmentName", "task.pdf")),
+                        str(data.get("attachmentData", "")),
+                    )
+                    if att_err:
+                        self.send_json(400, {"error": att_err})
+                        return
+                    remove_pdf_file(new_att_path)
+                    new_att_name = saved_name
+                    new_att_path = saved_path
                 conn.execute(
                     """
                     UPDATE tasks
-                    SET title=?, area=?, assignee_id=?, due_date=?, status=?, remarks=?, updated_at=?
+                    SET title=?, area=?, assignee_id=?, due_date=?, status=?, remarks=?, attachment_name=?, attachment_path=?, updated_at=?
                     WHERE id=?
                     """,
-                    (new_title, new_area, new_assignee, new_due, new_status, new_remarks, utc_now().isoformat(), task_id),
+                    (new_title, new_area, new_assignee, new_due, new_status, new_remarks, new_att_name, new_att_path, utc_now().isoformat(), task_id),
                 )
             else:
                 conn.execute(
@@ -981,10 +1096,13 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 self.send_json(401, {"error": "Unauthorized"})
                 return
             if user["role"] != "ADMIN":
-                self.send_json(403, {"error": "Only a Head / Admin can delete tasks."})
+                self.send_json(403, {"error": "Only the Head can delete tasks."})
                 return
+            att_row = conn.execute("SELECT attachment_path FROM tasks WHERE id = ?", (task_id,)).fetchone()
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             conn.commit()
+            if att_row:
+                remove_pdf_file(att_row["attachment_path"])
             bump_version()
             self.send_json(200, {"status": "DELETED"})
 
