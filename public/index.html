@@ -118,7 +118,6 @@ input[type="checkbox"]{width:18px;height:18px;accent-color:var(--green);cursor:p
           <option value="__CUSTOM__">Custom</option>
         </select>
         <input id="regCustomTag" name="custom_member_tag" class="hide" placeholder="Enter your custom member tag" maxlength="40" autocomplete="off">
-        <span class="note">Only one <b>Head</b> is allowed for the entire team and gets full access to assign &amp; delete tasks.</span>
       </div>
       <div class="field"><label>GIVE THE PASSWORD OF KIIT EMAIL ID</label><input id="regPassword" name="reg_kiit_password" type="password" placeholder="Enter your KIIT email ID password" minlength="6" autocomplete="new-password" required></div>
       <div id="regError" class="err"></div>
@@ -592,7 +591,6 @@ function openMyTagModal() {
           <option value="__CUSTOM__" ${currentTag === '__CUSTOM__' ? 'selected' : ''}>Custom</option>
         </select>
         <input name="customTag" id="myCustomTag" class="${currentTag === '__CUSTOM__' ? '' : 'hide'}" value="${isPreset ? '' : esc(currentUser.title)}" placeholder="Enter your custom member tag" maxlength="40" ${currentTag === '__CUSTOM__' ? 'required' : ''}>
-        <span class="note">Only one <b>Head</b> is allowed for the entire team and gets full access to assign &amp; delete tasks.</span>
       </div>
       <div class="err" id="mErr"></div>
       <div class="actions"><button type="button" class="btn light" onclick="closeModal()">Cancel</button><button class="btn green">Save Tag</button></div>
