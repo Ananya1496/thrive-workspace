@@ -110,10 +110,14 @@ input[type="checkbox"]{width:18px;height:18px;accent-color:var(--green);cursor:p
         <label>ADD MEMBER TAG</label>
         <select id="regTag" name="member_tag" required>
           <option value="" disabled selected>Select member tag</option>
+          <option value="Head" id="regHeadOption">Head</option>
           <option value="Frontend">Frontend</option>
           <option value="Backend">Backend</option>
-          <option value="Head" id="regHeadOption">Head</option>
+          <option value="Marketing">Marketing</option>
+          <option value="Product Development">Product Development</option>
+          <option value="__CUSTOM__">Custom</option>
         </select>
+        <input id="regCustomTag" name="custom_member_tag" class="hide" placeholder="Enter your custom member tag" maxlength="40" autocomplete="off">
         <span class="note">Only one <b>Head</b> is allowed for the entire team and gets full access to assign &amp; delete tasks.</span>
       </div>
       <div class="field"><label>GIVE THE PASSWORD OF KIIT EMAIL ID</label><input id="regPassword" name="reg_kiit_password" type="password" placeholder="Enter your KIIT email ID password" minlength="6" autocomplete="new-password" required></div>
@@ -227,10 +231,20 @@ function clearAuthForms() {
   regName.value = '';
   regEmail.value = '';
   regTag.value = '';
+  regCustomTag.value = '';
+  regCustomTag.classList.add('hide');
+  regCustomTag.required = false;
   regPassword.value = '';
   loginError.textContent = '';
   regError.textContent = '';
 }
+
+regTag.onchange = () => {
+  const isCustom = regTag.value === '__CUSTOM__';
+  regCustomTag.classList.toggle('hide', !isCustom);
+  regCustomTag.required = isCustom;
+  if (!isCustom) regCustomTag.value = '';
+};
 
 loginform.onsubmit = async e => {
   e.preventDefault();
@@ -252,9 +266,9 @@ loginform.onsubmit = async e => {
 registerform.onsubmit = async e => {
   e.preventDefault();
   regError.textContent = '';
-  const memberTag = regTag.value.trim();
+  const memberTag = regTag.value === '__CUSTOM__' ? regCustomTag.value.trim() : regTag.value.trim();
   if (!memberTag) {
-    regError.textContent = 'Please add your member tag.';
+    regError.textContent = regTag.value === '__CUSTOM__' ? 'Please enter your custom member tag.' : 'Please select your member tag.';
     return;
   }
   try {
@@ -559,27 +573,40 @@ function modal(title, body) {
 }
 function closeModal() { modalroot.innerHTML = ''; }
 
+const PRESET_MEMBER_TAGS = ['Head', 'Frontend', 'Backend', 'Marketing', 'Product Development'];
+
 function openMyTagModal() {
   const otherHeadExists = heads.some(h => h.id !== currentUser.id);
-  const currentTag = ['Frontend', 'Backend', 'Head'].includes(currentUser.title) ? currentUser.title : 'Frontend';
+  const isPreset = PRESET_MEMBER_TAGS.includes(currentUser.title);
+  const currentTag = isPreset ? currentUser.title : '__CUSTOM__';
   modal('Update My Member Tag', `
     <form id="f">
       <div class="field">
         <label>MEMBER TAG</label>
-        <select name="memberTag" required>
+        <select name="memberTag" id="myTagSelect" required>
+          <option value="Head" ${currentTag === 'Head' ? 'selected' : ''} ${otherHeadExists ? 'disabled' : ''}>Head${otherHeadExists ? ' (Already assigned)' : ''}</option>
           <option value="Frontend" ${currentTag === 'Frontend' ? 'selected' : ''}>Frontend</option>
           <option value="Backend" ${currentTag === 'Backend' ? 'selected' : ''}>Backend</option>
-          <option value="Head" ${currentTag === 'Head' ? 'selected' : ''} ${otherHeadExists ? 'disabled' : ''}>Head${otherHeadExists ? ' (Already assigned)' : ''}</option>
+          <option value="Marketing" ${currentTag === 'Marketing' ? 'selected' : ''}>Marketing</option>
+          <option value="Product Development" ${currentTag === 'Product Development' ? 'selected' : ''}>Product Development</option>
+          <option value="__CUSTOM__" ${currentTag === '__CUSTOM__' ? 'selected' : ''}>Custom</option>
         </select>
+        <input name="customTag" id="myCustomTag" class="${currentTag === '__CUSTOM__' ? '' : 'hide'}" value="${isPreset ? '' : esc(currentUser.title)}" placeholder="Enter your custom member tag" maxlength="40" ${currentTag === '__CUSTOM__' ? 'required' : ''}>
         <span class="note">Only one <b>Head</b> is allowed for the entire team and gets full access to assign &amp; delete tasks.</span>
       </div>
       <div class="err" id="mErr"></div>
       <div class="actions"><button type="button" class="btn light" onclick="closeModal()">Cancel</button><button class="btn green">Save Tag</button></div>
     </form>`);
+  myTagSelect.onchange = () => {
+    const isCustom = myTagSelect.value === '__CUSTOM__';
+    myCustomTag.classList.toggle('hide', !isCustom);
+    myCustomTag.required = isCustom;
+    if (!isCustom) myCustomTag.value = '';
+  };
   f.onsubmit = async e => {
     e.preventDefault();
-    const tag = f.memberTag.value.trim();
-    if (!tag) { mErr.textContent = 'Please select a member tag.'; return; }
+    const tag = myTagSelect.value === '__CUSTOM__' ? myCustomTag.value.trim() : myTagSelect.value.trim();
+    if (!tag) { mErr.textContent = 'Please select or enter a member tag.'; return; }
     try {
       currentUser = await api('/api/profile/tag', {method: 'POST', body: JSON.stringify({memberTag: tag, department: tag, title: tag})});
       syncHeaderUser();
@@ -676,20 +703,34 @@ function openMember() {
       <div class="field"><label>TEMPORARY PASSWORD</label><input name="password" type="password" minlength="6" placeholder="Minimum 6 characters" autocomplete="new-password" required></div>
       <div class="field">
         <label>MEMBER TAG</label>
-        <select name="memberTag" required>
-          <option value="Frontend">Frontend</option>
-          <option value="Backend">Backend</option>
+        <select name="memberTag" id="memTagSelect" required>
           <option value="Head" ${hasHead ? 'disabled' : ''}>Head${hasHead ? ' (Already assigned)' : ''}</option>
+          <option value="Frontend" selected>Frontend</option>
+          <option value="Backend">Backend</option>
+          <option value="Marketing">Marketing</option>
+          <option value="Product Development">Product Development</option>
+          <option value="__CUSTOM__">Custom</option>
         </select>
+        <input name="customTag" id="memCustomTag" class="hide" placeholder="Enter custom member tag" maxlength="40">
       </div>
       <div class="err" id="mErr"></div>
       <div class="actions"><button type="button" class="btn light" onclick="closeModal()">Cancel</button><button class="btn green">Add member</button></div>
     </form>`);
+  memTagSelect.onchange = () => {
+    const isCustom = memTagSelect.value === '__CUSTOM__';
+    memCustomTag.classList.toggle('hide', !isCustom);
+    memCustomTag.required = isCustom;
+    if (!isCustom) memCustomTag.value = '';
+  };
   f.onsubmit = async e => {
     e.preventDefault();
     const o = Object.fromEntries(new FormData(f));
-    o.department = o.memberTag;
-    o.title = o.memberTag;
+    const tag = memTagSelect.value === '__CUSTOM__' ? memCustomTag.value.trim() : memTagSelect.value.trim();
+    if (!tag) { mErr.textContent = 'Please select or enter a member tag.'; return; }
+    o.memberTag = tag;
+    o.department = tag;
+    o.title = tag;
+    delete o.customTag;
     try {
       await api('/api/members', {method: 'POST', body: JSON.stringify(o)});
       closeModal();

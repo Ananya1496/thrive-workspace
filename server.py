@@ -41,15 +41,17 @@ SESSION_DAYS = 7
 
 VALID_STATUSES = {"Not Started", "In Progress", "Under Review", "Completed", "Blocked"}
 MEMBER_TAG_MAP = {
+    "head": "Head",
     "frontend": "Frontend",
     "backend": "Backend",
-    "head": "Head",
+    "marketing": "Marketing",
+    "product development": "Product Development",
 }
 DEFAULT_DOMAINS = [
     "Frontend",
     "Backend",
-    "Product Development",
     "Marketing",
+    "Product Development",
     "Operations",
     "Partnerships",
     "Product & Technology",
@@ -93,9 +95,19 @@ def current_week_bounds() -> tuple[str, str]:
     return monday.isoformat(), sunday.isoformat()
 
 
-def canonical_member_tag(raw: str) -> str | None:
-    """Returns canonical member tag ('Frontend', 'Backend', or 'Head') or None if invalid."""
-    return MEMBER_TAG_MAP.get((raw or "").strip().lower())
+def canonical_member_tag(raw: str) -> tuple[str | None, str | None]:
+    """Validates and normalizes a member tag. Returns (tag, error)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None, "Please select or enter a member tag."
+    low = cleaned.lower()
+    if low in MEMBER_TAG_MAP:
+        return MEMBER_TAG_MAP[low], None
+    if re.search(r"\bhead\b", low):
+        return None, "Only one Head is allowed for the entire team. Please select 'Head' or use a tag without 'Head'."
+    if len(cleaned) > 40:
+        return None, "Custom member tag must be 40 characters or fewer."
+    return cleaned, None
 
 
 def infer_role_from_title(title: str, explicit_role: str | None = None) -> str:
@@ -439,7 +451,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             with get_conn() as conn:
                 self.send_json(200, {
                     "hasHead": head_exists(conn),
-                    "memberTags": ["Frontend", "Backend", "Head"],
+                    "memberTags": ["Head", "Frontend", "Backend", "Marketing", "Product Development"],
                 })
             return
 
@@ -567,9 +579,9 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 email = str(data.get("kiitEmail", "")).strip().lower()
                 password = str(data.get("password", ""))
                 raw_tag = str(data.get("memberTag", data.get("title", data.get("department", "")))).strip()
-                member_tag = canonical_member_tag(raw_tag)
-                if not member_tag:
-                    self.send_json(400, {"error": "Please select a valid member tag: Frontend, Backend, or Head."})
+                member_tag, tag_err = canonical_member_tag(raw_tag)
+                if tag_err or not member_tag:
+                    self.send_json(400, {"error": tag_err or "Please select or enter a valid member tag."})
                     return
                 department = member_tag
                 title = member_tag
@@ -685,9 +697,9 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if path == "/api/profile/tag":
                 # Allows any logged-in member to update their own member tag (single Head enforced)
                 raw_tag = str(data.get("memberTag", data.get("title", data.get("department", "")))).strip()
-                member_tag = canonical_member_tag(raw_tag)
-                if not member_tag:
-                    self.send_json(400, {"error": "Please select a valid member tag: Frontend, Backend, or Head."})
+                member_tag, tag_err = canonical_member_tag(raw_tag)
+                if tag_err or not member_tag:
+                    self.send_json(400, {"error": tag_err or "Please select or enter a valid member tag."})
                     return
                 role = infer_role_from_title(member_tag)
                 if role == "ADMIN" and head_exists(conn, exclude_user_id=user["id"]):
@@ -710,14 +722,14 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 name = str(data.get("name", "")).strip()
                 email = str(data.get("kiitEmail", "")).strip().lower()
                 raw_tag = str(data.get("memberTag", data.get("title", data.get("department", "")))).strip()
-                member_tag = canonical_member_tag(raw_tag)
+                member_tag, tag_err = canonical_member_tag(raw_tag)
                 password = str(data.get("password", "thrive123"))
 
                 if not name or not EMAIL_RE.match(email):
                     self.send_json(400, {"error": f"Valid name and {ALLOWED_DOMAIN} email ID are required."})
                     return
-                if not member_tag:
-                    self.send_json(400, {"error": "Please select a valid member tag: Frontend, Backend, or Head."})
+                if tag_err or not member_tag:
+                    self.send_json(400, {"error": tag_err or "Please select or enter a valid member tag."})
                     return
                 role = infer_role_from_title(member_tag)
                 if role == "ADMIN" and head_exists(conn):
